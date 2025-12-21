@@ -1,74 +1,77 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 
 @dataclass
 class PreprocessArtifacts:
-    transformer: ColumnTransformer
-    feature_names: list[str]
+    numeric_cols: List[str]
+    categorical_cols: List[str]
+    num_medians: Dict[str, float]
+    cat_mapping: Dict[str, Dict[str, int]]
+    num_mean: Dict[str, float]
+    num_std: Dict[str, float]
 
 
-def build_transformer(
-    numeric_cols: Iterable[str],
-    categorical_cols: Iterable[str],
-    max_categories: int,
-    cat_unknown_value: str,
-    num_imputer: str,
-    cat_imputer: str,
-):
-    num_pipe = [
-        ("imputer", SimpleImputer(strategy=num_imputer)),
-        ("scaler", StandardScaler(with_mean=False)),
-    ]
-    cat_pipe = [
-        ("imputer", SimpleImputer(strategy=cat_imputer, fill_value=cat_unknown_value)),
-        (
-            "ohe",
-            OneHotEncoder(
-                handle_unknown="ignore",
-                max_categories=max_categories,
-                sparse_output=True,
-            ),
-        ),
-    ]
+def _split_columns(df: pd.DataFrame, target: str, id_col: str) -> Tuple[List[str], List[str]]:
+    feature_cols = [c for c in df.columns if c not in {target, id_col}]
+    categorical = [c for c in feature_cols if df[c].dtype == "object"]
+    numeric = [c for c in feature_cols if c not in categorical]
+    return numeric, categorical
 
-    return ColumnTransformer(
-        transformers=[
-            ("num", PipelineLike(num_pipe), list(numeric_cols)),
-            ("cat", PipelineLike(cat_pipe), list(categorical_cols)),
-        ],
-        remainder="drop",
-        sparse_threshold=0.3,
+
+def fit_preprocess(df: pd.DataFrame, target: str, id_col: str) -> PreprocessArtifacts:
+    numeric_cols, categorical_cols = _split_columns(df, target=target, id_col=id_col)
+
+    num_medians = {}
+    for c in numeric_cols:
+        num_medians[c] = float(pd.to_numeric(df[c], errors="coerce").median())
+
+    cat_mapping: Dict[str, Dict[str, int]] = {}
+    for c in categorical_cols:
+        vals = df[c].fillna("__NA__").astype(str)
+        uniq = pd.unique(vals)
+        cat_mapping[c] = {v: i for i, v in enumerate(uniq)}
+
+    num_mean, num_std = {}, {}
+    for c in numeric_cols:
+        x = pd.to_numeric(df[c], errors="coerce").fillna(num_medians[c]).astype(np.float32)
+        m = float(x.mean())
+        s = float(x.std()) if float(x.std()) > 1e-6 else 1.0
+        num_mean[c] = m
+        num_std[c] = s
+
+    return PreprocessArtifacts(
+        numeric_cols=numeric_cols,
+        categorical_cols=categorical_cols,
+        num_medians=num_medians,
+        cat_mapping=cat_mapping,
+        num_mean=num_mean,
+        num_std=num_std,
     )
 
 
-class PipelineLike:
-    def __init__(self, steps):
-        self.steps = steps
-        self._pipe = None
+def transform(df: pd.DataFrame, artifacts: PreprocessArtifacts, target: str, id_col: str) -> Tuple[np.ndarray, np.ndarray]:
+    xs = []
 
-    def _ensure(self):
-        if self._pipe is None:
-            from sklearn.pipeline import Pipeline
+    for c in artifacts.numeric_cols:
+        x = pd.to_numeric(df.get(c), errors="coerce").fillna(artifacts.num_medians[c]).astype(np.float32)
+        x = (x - artifacts.num_mean[c]) / artifacts.num_std[c]
+        xs.append(x.to_numpy().reshape(-1, 1))
 
-            self._pipe = Pipeline(self.steps)
+    for c in artifacts.categorical_cols:
+        mapping = artifacts.cat_mapping[c]
+        x = df.get(c).fillna("__NA__").astype(str).map(lambda v: mapping.get(v, -1)).astype(np.int64)
+        xs.append(x.to_numpy().reshape(-1, 1).astype(np.float32))
 
-    def fit(self, X, y=None):
-        self._ensure()
-        return self._pipe.fit(X, y)
+    if not xs:
+        X = np.zeros((len(df), 0), dtype=np.float32)
+    else:
+        X = np.concatenate(xs, axis=1).astype(np.float32)
 
-    def transform(self, X):
-        self._ensure()
-        return self._pipe.transform(X)
-
-    def fit_transform(self, X, y=None):
-        self._ensure()
-        return self._pipe.fit_transform(X, y)
+    y = df[target].to_numpy().astype(np.float32)
+    return X, y

@@ -1,4 +1,4 @@
-raw_dir: ${hydra:runtime.cwd}/data/raw
+raw_dir: data/raw
 processed_dir: ${hydra:runtime.cwd}/data/processed
 
 train_transaction: train_transaction.csv
