@@ -1,4 +1,0 @@
-num_imputer: median
-cat_imputer: constant
-cat_unknown_value: "__UNK__"
-max_categories: 50
