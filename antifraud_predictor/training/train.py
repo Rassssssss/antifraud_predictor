@@ -1,97 +1,83 @@
 from __future__ import annotations
 
-from pathlib import Path
+import hydra
+import pytorch_lightning as pl
+from omegaconf import DictConfig, OmegaConf
+from pytorch_lightning.loggers import MLFlowLogger
 
-import joblib
-import numpy as np
-import pandas as pd
-import torch
-from lightning import Trainer
-from lightning.pytorch.callbacks import ModelCheckpoint
-from lightning.pytorch.loggers import MLFlowLogger
-from omegaconf import DictConfig
-from sklearn.utils.class_weight import compute_class_weight
-
-from fraud_detection.data.io import load_ieee
-from fraud_detection.features.preprocessing import build_transformer
-from fraud_detection.models.lightning_module import FraudLightningModule, MLP
-from fraud_detection.training.datamodule import DataSplits, FraudDataModule, make_splits
-from fraud_detection.utils.git import get_commit_id
+from antifraud_predictor.data.dvc_utils import ensure_data
+from antifraud_predictor.models.lightning_module import FraudLightningModule, MLPConfig
+from antifraud_predictor.training.datamodule import DataConfig, IEEEFraudDataModule, TrainConfig
+from antifraud_predictor.utils.git import get_git_commit_id
 
 
-def train(cfg: DictConfig) -> None:
-    train_df, _ = load_ieee(cfg)
+def _build_datamodule(cfg: DictConfig) -> IEEEFraudDataModule:
+    data_cfg = DataConfig(**OmegaConf.to_container(cfg.data, resolve=True))
+    train_cfg = TrainConfig(
+        seed=int(cfg.train.seed),
+        val_size=float(cfg.train.val_size),
+        batch_size=int(cfg.train.batch_size),
+        num_workers=int(cfg.train.num_workers),
+        pin_memory=bool(cfg.train.pin_memory),
+    )
+    return IEEEFraudDataModule(data_cfg=data_cfg, train_cfg=train_cfg)
 
-    X_train_df, X_val_df, y_train, y_val = make_splits(
-        train_df, cfg.data.target_col, cfg.train.val_size, cfg.seed
+
+def _build_model(cfg: DictConfig, in_features: int, pos_weight: float) -> FraudLightningModule:
+    model_cfg = MLPConfig(**OmegaConf.to_container(cfg.model, resolve=True))
+    return FraudLightningModule(in_features=in_features, cfg=model_cfg, pos_weight=pos_weight)
+
+
+def _build_logger(cfg: DictConfig) -> MLFlowLogger:
+    return MLFlowLogger(
+        experiment_name=str(cfg.mlflow.experiment_name),
+        tracking_uri=str(cfg.mlflow.tracking_uri),
+        run_name=(
+            None if cfg.mlflow.get("run_name") in (None, "null") else str(cfg.mlflow.run_name)
+        ),
     )
 
-    numeric_cols = [c for c in X_train_df.columns if X_train_df[c].dtype != "object"]
-    categorical_cols = [c for c in X_train_df.columns if X_train_df[c].dtype == "object"]
 
-    transformer = build_transformer(
-        numeric_cols=numeric_cols,
-        categorical_cols=categorical_cols,
-        max_categories=cfg.preprocess.max_categories,
-        cat_unknown_value=cfg.preprocess.cat_unknown_value,
-        num_imputer=cfg.preprocess.num_imputer,
-        cat_imputer=cfg.preprocess.cat_imputer,
-    )
+@hydra.main(version_base=None, config_path="../../configs", config_name="config")
+def main(cfg: DictConfig) -> None:
+    ensure_data(cfg)
 
-    X_train = transformer.fit_transform(X_train_df)
-    X_val = transformer.transform(X_val_df)
+    pl.seed_everything(int(cfg.train.seed), workers=True)
 
-    if not hasattr(X_train, "toarray"):
-        X_train_arr = np.asarray(X_train, dtype=np.float32)
-        X_val_arr = np.asarray(X_val, dtype=np.float32)
-    else:
-        X_train_arr = X_train.toarray().astype(np.float32)
-        X_val_arr = X_val.toarray().astype(np.float32)
-
-    classes = np.array([0, 1])
-    class_w = compute_class_weight("balanced", classes=classes, y=y_train.astype(int))
-    pos_weight = float(class_w[1] / class_w[0])
-
-    dm = FraudDataModule(
-        splits=DataSplits(X_train_arr, y_train, X_val_arr, y_val),
-        batch_size=cfg.train.batch_size,
-        num_workers=cfg.train.num_workers,
-    )
+    dm = _build_datamodule(cfg)
     dm.setup()
 
-    model = MLP(in_dim=X_train_arr.shape[1], hidden_dims=list(cfg.model.hidden_dims), dropout=cfg.model.dropout)
-    lit = FraudLightningModule(model=model, lr=cfg.train.lr, weight_decay=cfg.train.weight_decay, pos_weight=pos_weight)
+    if dm.in_features is None or dm.pos_weight is None:
+        raise RuntimeError(
+            "DataModule did not set in_features/pos_weight. Check datamodule.setup()."
+        )
 
-    commit_id = get_commit_id()
-    mlflow_logger = MLFlowLogger(
-        experiment_name=cfg.mlflow.experiment_name,
-        tracking_uri=cfg.mlflow.tracking_uri,
-    )
-    mlflow_logger.log_hyperparams(
+    model = _build_model(cfg, in_features=int(dm.in_features), pos_weight=float(dm.pos_weight))
+    logger = _build_logger(cfg)
+
+    logger.log_hyperparams(
         {
-            "seed": cfg.seed,
-            "commit_id": commit_id,
-            "batch_size": cfg.train.batch_size,
-            "lr": cfg.train.lr,
-            "weight_decay": cfg.train.weight_decay,
-            "pos_weight": pos_weight,
+            "git_commit": get_git_commit_id(),
+            "in_features": int(dm.in_features),
+            **OmegaConf.to_container(cfg.data, resolve=True),
+            **OmegaConf.to_container(cfg.model, resolve=True),
+            **OmegaConf.to_container(cfg.train, resolve=True),
         }
     )
 
-    ckpt_dir = Path(cfg.artifacts_dir) / "checkpoints"
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-
-    trainer = Trainer(
-        max_epochs=cfg.train.max_epochs,
-        logger=mlflow_logger,
-        callbacks=[ModelCheckpoint(dirpath=str(ckpt_dir), monitor="val_loss", mode="min")],
-        accelerator="auto",
-        devices="auto",
-        log_every_n_steps=20,
+    trainer = pl.Trainer(
+        max_epochs=int(cfg.train.max_epochs),
+        accelerator=str(cfg.train.accelerator),
+        devices=int(cfg.train.devices),
+        precision=int(cfg.train.precision),
+        log_every_n_steps=int(cfg.train.log_every_n_steps),
+        logger=logger,
+        enable_checkpointing=False,
+        enable_model_summary=False,
     )
 
-    trainer.fit(lit, datamodule=dm)
+    trainer.fit(model, dm)
 
-    preprocess_path = Path(cfg.artifacts_dir) / "preprocess.joblib"
-    joblib.dump({"transformer": transformer, "numeric_cols": numeric_cols, "categorical_cols": categorical_cols}, preprocess_path)
-    mlflow_logger.experiment.log_artifact(mlflow_logger.run_id, str(preprocess_path))
+
+if __name__ == "__main__":
+    main()

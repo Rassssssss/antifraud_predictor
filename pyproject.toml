@@ -1,9 +1,9 @@
 [tool.poetry]
-name = "fraud-detection"
+name = "antifraud-predictor"
 version = "0.1.0"
 description = "IEEE-CIS fraud detection training pipeline"
 authors = ["Nikita Saranov"]
-packages = [{ include = "fraud_detection" }]
+packages = [{ include = "antifraud_predictor" }]
 
 [tool.poetry.dependencies]
 python = ">=3.10,<3.13"

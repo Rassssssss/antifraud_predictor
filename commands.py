@@ -3,11 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import hydra
-from omegaconf import DictConfig
-
 from fraud_detection.data.dvc_utils import ensure_data
-from fraud_detection.training.train import train as train_fn
 from fraud_detection.inference.predict import predict as predict_fn
+from fraud_detection.training.train import train as train_fn
+from omegaconf import DictConfig
 
 
 @hydra.main(version_base=None, config_path="../configs", config_name="config")

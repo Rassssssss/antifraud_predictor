@@ -6,9 +6,8 @@ import joblib
 import numpy as np
 import pandas as pd
 import torch
-from omegaconf import DictConfig
-
 from fraud_detection.data.io import load_ieee
+from omegaconf import DictConfig
 
 
 def predict(cfg: DictConfig) -> None:
@@ -37,9 +36,11 @@ def predict(cfg: DictConfig) -> None:
 
     ckpt_path = ckpts[-1]
 
-    from fraud_detection.models.lightning_module import FraudLightningModule, MLP
+    from fraud_detection.models.lightning_module import MLP, FraudLightningModule
 
-    dummy_model = MLP(in_dim=X_test.shape[1], hidden_dims=list(cfg.model.hidden_dims), dropout=cfg.model.dropout)
+    dummy_model = MLP(
+        in_dim=X_test.shape[1], hidden_dims=list(cfg.model.hidden_dims), dropout=cfg.model.dropout
+    )
     lit = FraudLightningModule.load_from_checkpoint(str(ckpt_path), model=dummy_model)
 
     lit.eval()

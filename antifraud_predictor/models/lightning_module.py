@@ -1,26 +1,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional
 
+import pytorch_lightning as pl
 import torch
 import torch.nn as nn
-import pytorch_lightning as pl
 from torchmetrics.classification import AUROC, AveragePrecision, BinaryRecall
 
 
 @dataclass
 class MLPConfig:
-    hidden_sizes: List[int]
+    hidden_sizes: list[int]
     dropout: float = 0.1
     lr: float = 1e-3
     weight_decay: float = 1e-4
 
 
 class MLP(nn.Module):
-    def __init__(self, in_features: int, hidden_sizes: List[int], dropout: float):
+    def __init__(self, in_features: int, hidden_sizes: list[int], dropout: float):
         super().__init__()
-        layers: List[nn.Module] = []
+        layers: list[nn.Module] = []
         prev = in_features
         for h in hidden_sizes:
             layers.append(nn.Linear(prev, h))
@@ -35,10 +34,12 @@ class MLP(nn.Module):
 
 
 class FraudLightningModule(pl.LightningModule):
-    def __init__(self, in_features: int, cfg: MLPConfig, pos_weight: Optional[float] = None):
+    def __init__(self, in_features: int, cfg: MLPConfig, pos_weight: float | None = None):
         super().__init__()
         self.save_hyperparameters(ignore=["pos_weight"])
-        self.model = MLP(in_features=in_features, hidden_sizes=cfg.hidden_sizes, dropout=cfg.dropout)
+        self.model = MLP(
+            in_features=in_features, hidden_sizes=cfg.hidden_sizes, dropout=cfg.dropout
+        )
 
         if pos_weight is None:
             self.loss_fn = nn.BCEWithLogitsLoss()
@@ -64,9 +65,23 @@ class FraudLightningModule(pl.LightningModule):
         probs = torch.sigmoid(logits)
 
         self.log(f"{stage}/loss", loss, prog_bar=True, on_step=False, on_epoch=True)
-        self.log(f"{stage}/auroc", self.auroc(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True)
-        self.log(f"{stage}/pr_auc", self.ap(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True)
-        self.log(f"{stage}/recall@0.5", self.recall(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True)
+        self.log(
+            f"{stage}/auroc",
+            self.auroc(probs, y.int()),
+            prog_bar=False,
+            on_step=False,
+            on_epoch=True,
+        )
+        self.log(
+            f"{stage}/pr_auc", self.ap(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True
+        )
+        self.log(
+            f"{stage}/recall@0.5",
+            self.recall(probs, y.int()),
+            prog_bar=False,
+            on_step=False,
+            on_epoch=True,
+        )
 
         return loss
 
