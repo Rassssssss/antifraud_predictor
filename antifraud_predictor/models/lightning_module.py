@@ -1,49 +1,80 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import List, Optional
+
 import torch
-from lightning import LightningModule
-from torch import nn
+import torch.nn as nn
+import pytorch_lightning as pl
+from torchmetrics.classification import AUROC, AveragePrecision, BinaryRecall
+
+
+@dataclass
+class MLPConfig:
+    hidden_sizes: List[int]
+    dropout: float = 0.1
+    lr: float = 1e-3
+    weight_decay: float = 1e-4
 
 
 class MLP(nn.Module):
-    def __init__(self, in_dim: int, hidden_dims: list[int], dropout: float):
+    def __init__(self, in_features: int, hidden_sizes: List[int], dropout: float):
         super().__init__()
-        layers = []
-        prev = in_dim
-        for h in hidden_dims:
-            layers += [nn.Linear(prev, h), nn.ReLU(), nn.Dropout(dropout)]
+        layers: List[nn.Module] = []
+        prev = in_features
+        for h in hidden_sizes:
+            layers.append(nn.Linear(prev, h))
+            layers.append(nn.ReLU())
+            layers.append(nn.Dropout(dropout))
             prev = h
-        layers += [nn.Linear(prev, 1)]
+        layers.append(nn.Linear(prev, 1))
         self.net = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x).squeeze(-1)
 
 
-class FraudLightningModule(LightningModule):
-    def __init__(self, model: nn.Module, lr: float, weight_decay: float, pos_weight: float):
+class FraudLightningModule(pl.LightningModule):
+    def __init__(self, in_features: int, cfg: MLPConfig, pos_weight: Optional[float] = None):
         super().__init__()
-        self.save_hyperparameters(ignore=["model"])
-        self.model = model
-        self.loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_weight]))
+        self.save_hyperparameters(ignore=["pos_weight"])
+        self.model = MLP(in_features=in_features, hidden_sizes=cfg.hidden_sizes, dropout=cfg.dropout)
+
+        if pos_weight is None:
+            self.loss_fn = nn.BCEWithLogitsLoss()
+        else:
+            w = torch.tensor([pos_weight], dtype=torch.float32)
+            self.loss_fn = nn.BCEWithLogitsLoss(pos_weight=w)
+
+        self.auroc = AUROC(task="binary")
+        self.ap = AveragePrecision(task="binary")
+        self.recall = BinaryRecall(threshold=0.5)
+
+        self.lr = cfg.lr
+        self.weight_decay = cfg.weight_decay
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.model(x)
 
-    def training_step(self, batch, batch_idx):
+    def _shared_step(self, batch, stage: str) -> torch.Tensor:
         x, y = batch
         logits = self(x)
         loss = self.loss_fn(logits, y)
-        self.log("train_loss", loss, prog_bar=True)
+
+        probs = torch.sigmoid(logits)
+
+        self.log(f"{stage}/loss", loss, prog_bar=True, on_step=False, on_epoch=True)
+        self.log(f"{stage}/auroc", self.auroc(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True)
+        self.log(f"{stage}/pr_auc", self.ap(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True)
+        self.log(f"{stage}/recall@0.5", self.recall(probs, y.int()), prog_bar=False, on_step=False, on_epoch=True)
+
         return loss
 
-    def validation_step(self, batch, batch_idx):
-        x, y = batch
-        logits = self(x)
-        loss = self.loss_fn(logits, y)
-        probs = torch.sigmoid(logits)
-        self.log("val_loss", loss, prog_bar=True)
-        self.log("val_mean_prob", probs.mean(), prog_bar=False)
+    def training_step(self, batch, batch_idx: int) -> torch.Tensor:
+        return self._shared_step(batch, "train")
+
+    def validation_step(self, batch, batch_idx: int) -> torch.Tensor:
+        self._shared_step(batch, "val")
 
     def configure_optimizers(self):
-        return torch.optim.AdamW(self.parameters(), lr=self.hparams.lr, weight_decay=self.hparams.weight_decay)
+        return torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
