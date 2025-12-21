@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
@@ -9,15 +8,15 @@ import pandas as pd
 
 @dataclass
 class PreprocessArtifacts:
-    numeric_cols: List[str]
-    categorical_cols: List[str]
-    num_medians: Dict[str, float]
-    cat_mapping: Dict[str, Dict[str, int]]
-    num_mean: Dict[str, float]
-    num_std: Dict[str, float]
+    numeric_cols: list[str]
+    categorical_cols: list[str]
+    num_medians: dict[str, float]
+    cat_mapping: dict[str, dict[str, int]]
+    num_mean: dict[str, float]
+    num_std: dict[str, float]
 
 
-def _split_columns(df: pd.DataFrame, target: str, id_col: str) -> Tuple[List[str], List[str]]:
+def _split_columns(df: pd.DataFrame, target: str, id_col: str) -> tuple[list[str], list[str]]:
     feature_cols = [c for c in df.columns if c not in {target, id_col}]
     categorical = [c for c in feature_cols if df[c].dtype == "object"]
     numeric = [c for c in feature_cols if c not in categorical]
@@ -31,7 +30,7 @@ def fit_preprocess(df: pd.DataFrame, target: str, id_col: str) -> PreprocessArti
     for c in numeric_cols:
         num_medians[c] = float(pd.to_numeric(df[c], errors="coerce").median())
 
-    cat_mapping: Dict[str, Dict[str, int]] = {}
+    cat_mapping: dict[str, dict[str, int]] = {}
     for c in categorical_cols:
         vals = df[c].fillna("__NA__").astype(str)
         uniq = pd.unique(vals)
@@ -55,17 +54,29 @@ def fit_preprocess(df: pd.DataFrame, target: str, id_col: str) -> PreprocessArti
     )
 
 
-def transform(df: pd.DataFrame, artifacts: PreprocessArtifacts, target: str, id_col: str) -> Tuple[np.ndarray, np.ndarray]:
+def transform(
+    df: pd.DataFrame, artifacts: PreprocessArtifacts, target: str, id_col: str
+) -> tuple[np.ndarray, np.ndarray]:
     xs = []
 
     for c in artifacts.numeric_cols:
-        x = pd.to_numeric(df.get(c), errors="coerce").fillna(artifacts.num_medians[c]).astype(np.float32)
+        x = (
+            pd.to_numeric(df.get(c), errors="coerce")
+            .fillna(artifacts.num_medians[c])
+            .astype(np.float32)
+        )
         x = (x - artifacts.num_mean[c]) / artifacts.num_std[c]
         xs.append(x.to_numpy().reshape(-1, 1))
 
     for c in artifacts.categorical_cols:
         mapping = artifacts.cat_mapping[c]
-        x = df.get(c).fillna("__NA__").astype(str).map(lambda v: mapping.get(v, -1)).astype(np.int64)
+        x = (
+            df.get(c)
+            .fillna("__NA__")
+            .astype(str)
+            .map(lambda v, m=mapping: m.get(v, -1))
+            .astype(np.int64)
+        )
         xs.append(x.to_numpy().reshape(-1, 1).astype(np.float32))
 
     if not xs:

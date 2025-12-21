@@ -19,4 +19,3 @@ repos:
     hooks:
       - id: prettier
         files: "\\.(md|yaml|yml|json)$"
-
